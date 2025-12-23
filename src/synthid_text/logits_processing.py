@@ -17,7 +17,7 @@
 
 from collections.abc import Sequence
 import hashlib
-from synthid_text import hashing_function
+from src.synthid_text import hashing_function
 import torch
 import transformers
 

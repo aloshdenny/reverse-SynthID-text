@@ -19,9 +19,9 @@ from absl.testing import absltest
 from absl.testing import parameterized
 import immutabledict
 import numpy as np
-from synthid_text import g_value_expectations
-from synthid_text import logits_processing
-from synthid_text import torch_testing
+from src.synthid_text import g_value_expectations
+from src.synthid_text import logits_processing
+from src.synthid_text import torch_testing
 import torch
 import tqdm
 

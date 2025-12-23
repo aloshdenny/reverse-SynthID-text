@@ -24,10 +24,12 @@ import argparse
 import hashlib
 import random
 import re
+import os
 from typing import Optional, List, Tuple
 import torch
 import numpy as np
-
+import transformers
+from src.synthid_text import logits_processing
 
 def get_device():
     """Get the best available device."""
@@ -54,41 +56,37 @@ class ParaphrasingAttack:
     same model without watermarking), we break the statistical pattern.
     """
     
-    def __init__(self, model_name: str = "gpt2", device: torch.device = DEVICE):
+    def __init__(self, model_name: str = "google/gemma-2b-it", device: torch.device = DEVICE):
         """
         Initialize with a non-watermarked model.
         
         Args:
-            model_name: HuggingFace model to use for paraphrasing
+            model_name: HuggingFace model to use for paraphrasing (default: gemma-2b-it)
             device: Torch device
         """
-        try:
-            import transformers
-        except ImportError:
-            raise ImportError("Please install transformers: pip install transformers")
         
         self.device = device
         self.model_name = model_name
+        self.is_gemma = 'gemma' in model_name.lower()
         
         print(f"Loading model {model_name} on {device}...")
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(model_name)
-        self.tokenizer.pad_token = self.tokenizer.eos_token
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
         
         # Load the BASE model without any watermarking
         self.model = transformers.AutoModelForCausalLM.from_pretrained(
             model_name,
-            device_map='auto' if str(device) == 'cuda:0' else None,
-            torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+            device_map='auto',
+            dtype=torch.bfloat16 if self.is_gemma else (torch.float16 if torch.cuda.is_available() else torch.float32),
         )
-        if str(device) != 'cuda:0':
-            self.model = self.model.to(device)
         
         print("Model loaded successfully!")
     
     def paraphrase(
         self,
         text: str,
-        instruction: str = "Paraphrase the following text while keeping the same meaning:\n\n",
+        instruction: str = "Paraphrase the following text while keeping the same meaning. Output only the paraphrased version, nothing else.",
         temperature: float = 0.7,
         top_p: float = 0.9,
         max_new_tokens: int = 512,
@@ -106,14 +104,25 @@ class ParaphrasingAttack:
         Returns:
             Paraphrased text without watermark
         """
-        prompt = f"{instruction}{text}\n\nParaphrased version:"
+        # Use chat template for Gemma models
+        if self.is_gemma:
+            messages = [
+                {"role": "user", "content": f"{instruction}\n\nText to paraphrase:\n{text}"}
+            ]
+            prompt = self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        else:
+            prompt = f"{instruction}\n\n{text}\n\nParaphrased version:"
         
         inputs = self.tokenizer(
             prompt,
             return_tensors='pt',
             padding=True,
             truncation=True,
-            max_length=1024,
+            max_length=2048,
         ).to(self.device)
         
         with torch.no_grad():
@@ -129,11 +138,22 @@ class ParaphrasingAttack:
         # Decode and extract only the generated part
         full_text = self.tokenizer.decode(outputs[0], skip_special_tokens=True)
         
-        # Try to extract just the paraphrased part
-        if "Paraphrased version:" in full_text:
-            paraphrased = full_text.split("Paraphrased version:")[-1].strip()
+        # Extract just the paraphrased part (after the prompt)
+        if self.is_gemma:
+            # For Gemma, the response comes after the model turn
+            if "model" in full_text.lower():
+                parts = full_text.split("model")
+                if len(parts) > 1:
+                    paraphrased = parts[-1].strip()
+                else:
+                    paraphrased = full_text[len(prompt):].strip()
+            else:
+                paraphrased = full_text[len(prompt):].strip()
         else:
-            paraphrased = full_text[len(prompt):].strip()
+            if "Paraphrased version:" in full_text:
+                paraphrased = full_text.split("Paraphrased version:")[-1].strip()
+            else:
+                paraphrased = full_text[len(prompt):].strip()
         
         return paraphrased
     
@@ -651,7 +671,7 @@ class CombinedAttack:
     def __init__(
         self,
         use_paraphrasing: bool = True,
-        model_name: str = "gpt2",
+        model_name: str = "google/gemma-2b-it",
         device: torch.device = DEVICE,
     ):
         """
@@ -764,11 +784,6 @@ class WatermarkDetector:
             ngram_len: N-gram length for detection
             keys: Watermarking keys (default: SynthID default keys)
         """
-        try:
-            import transformers
-            from synthid_text import logits_processing
-        except ImportError:
-            raise ImportError("Please install transformers and synthid-text")
         
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(tokenizer_name)
         self.tokenizer.pad_token = self.tokenizer.eos_token
@@ -837,8 +852,11 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Paraphrase attack (most effective)
+  # Paraphrase attack with Gemma (most effective)
   python reverse_synthid.py --input text.txt --output clean.txt --method paraphrase
+  
+  # Use a different model (e.g., GPT-2 or larger Gemma)
+  python reverse_synthid.py --input text.txt --output clean.txt --method paraphrase --model google/gemma-7b-it
   
   # Token perturbation (no ML model needed)
   python reverse_synthid.py --input text.txt --output clean.txt --method perturb
@@ -859,14 +877,16 @@ Examples:
                         choices=['paraphrase', 'perturb', 'shuffle', 
                                 'homoglyph', 'combined'],
                         help='Attack method to use')
-    parser.add_argument('--model', type=str, default='gpt2',
-                        help='Model for paraphrasing (default: gpt2)')
+    parser.add_argument('--model', type=str, default='google/gemma-2b-it',
+                        help='Model for paraphrasing (default: google/gemma-2b-it)')
     parser.add_argument('--rate', type=float, default=0.2,
                         help='Perturbation rate (0.0-1.0)')
     parser.add_argument('--detect-only', action='store_true',
                         help='Only detect watermark, do not remove')
     parser.add_argument('--seed', type=int, default=None,
                         help='Random seed for reproducibility')
+    parser.add_argument('--no-viz', action='store_true',
+                        help='Disable visualization generation')
     
     args = parser.parse_args()
     
@@ -938,6 +958,49 @@ Examples:
         with open(args.output, 'w') as f:
             f.write(result)
         print(f"\nCleaned text written to: {args.output}")
+        
+        # Generate visualization comparing watermarked and clean text
+        if not args.no_viz:
+            print(f"\n=== Generating Visualization ===")
+            try:
+                from visualizations.visualize_watermark import EnhancedWatermarkVisualizer
+                
+                # Create visualizations directory if needed
+                viz_dir = os.path.join(os.path.dirname(args.output) or '.', 'visualizations')
+                os.makedirs(viz_dir, exist_ok=True)
+                
+                # Initialize visualizer with the model
+                visualizer = EnhancedWatermarkVisualizer(tokenizer_name=args.model)
+                
+                # Generate comparison visualization
+                output_base = os.path.splitext(os.path.basename(args.output))[0]
+                comparison_path = os.path.join(viz_dir, f"{output_base}_comparison.png")
+                
+                visualizer.create_comparison(
+                    watermarked_text=text,
+                    clean_text=result,
+                    output_dir=comparison_path
+                )
+                print(f"Comparison visualization saved to: {comparison_path}")
+                
+                # Also save individual visualizations
+                watermarked_path = os.path.join(viz_dir, f"{output_base}_watermarked.png")
+                clean_path = os.path.join(viz_dir, f"{output_base}_clean.png")
+                
+                visualizer.create_visualization(
+                    text, 
+                    watermarked_path, 
+                    title="Watermarked Text"
+                )
+                visualizer.create_visualization(
+                    result, 
+                    clean_path, 
+                    title="Cleaned Text"
+                )
+                print(f"Individual visualizations saved to: {watermarked_path}, {clean_path}")
+                
+            except Exception as e:
+                print(f"Warning: Could not generate visualization: {e}")
     else:
         print(f"\n=== Cleaned Text ===\n{result}")
 

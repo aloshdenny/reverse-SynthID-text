@@ -96,19 +96,24 @@ python analyze_watermark.py --input text.txt --verbose
 ### Remove Watermark
 ```bash
 # Using paraphrasing (most effective, requires model)
-python removal/reverse_synthid.py --input text.txt --output clean.txt --method paraphrase
+python analysis/reverse_synthid.py --input text.txt --output clean.txt --method paraphrase
 
 # Using perturbation (no model needed)
-python removal/reverse_synthid.py --input text.txt --output clean.txt --method perturb
+python analysis/reverse_synthid.py --input text.txt --output clean.txt --method perturb
 
 # Using combined attack
-python removal/reverse_synthid.py --input text.txt --output clean.txt --method combined
+python reverse_synthid.py --input text.txt --output clean.txt --method combined
 ```
 
 ### Run Test
 ```bash
-python removal/test_removal.py
+python analysis/test_removal.py
 ```
+
+## Comparing SynthID Watermarked vs De-Watermarked Text
+<p align="center">
+  <img src="visualizations/synthid_comparison.png" alt="Comparison" width="100%">
+</p>
 
 ## Technical Details
 

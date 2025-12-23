@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from typing import Any, Optional, Union
 
 import immutabledict
-from synthid_text import logits_processing
+from src.synthid_text import logits_processing
 import torch
 import transformers
 
